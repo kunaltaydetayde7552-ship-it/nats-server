@@ -1077,6 +1077,59 @@ func TestShadowSubsCleanupOnClientClose(t *testing.T) {
 	})
 }
 
+func TestShadowSubClosedOnUnsubscribe(t *testing.T) {
+	s, fooAcc, barAcc := simpleAccountServer(t)
+	defer s.Shutdown()
+	require_NoError(t, fooAcc.AddStreamExport("out.>", nil))
+	require_NoError(t, barAcc.AddStreamImport(fooAcc, "out.>", ""))
+
+	cfoo, _, _ := newClientForServer(s)
+	defer cfoo.close()
+	require_NoError(t, cfoo.registerWithAccount(fooAcc))
+	cbar, _, _ := newClientForServer(s)
+	defer cbar.close()
+	require_NoError(t, cbar.registerWithAccount(barAcc))
+	require_NoError(t, cbar.parse([]byte("SUB out.x 1\r\n")))
+
+	cbar.mu.Lock()
+	sub := cbar.subs["1"]
+	shadow := sub.shadow[0]
+	cbar.mu.Unlock()
+
+	require_NoError(t, cbar.parse([]byte("UNSUB 1\r\n")))
+	require_True(t, sub.isClosed())
+	require_True(t, shadow.isClosed())
+
+	require_False(t, cfoo.deliverMsg(false, shadow, fooAcc, []byte("out.x"), nil, nil, []byte("payload"), false, checkSubClose))
+}
+
+func TestShadowSubClosedOnConfigReload(t *testing.T) {
+	s, fooAcc, barAcc := simpleAccountServer(t)
+	defer s.Shutdown()
+	require_NoError(t, fooAcc.AddStreamExport("out.>", nil))
+	require_NoError(t, barAcc.AddStreamImport(fooAcc, "out.>", ""))
+
+	cfoo, _, _ := newClientForServer(s)
+	defer cfoo.close()
+	require_NoError(t, cfoo.registerWithAccount(fooAcc))
+	cbar, _, _ := newClientForServer(s)
+	defer cbar.close()
+	require_NoError(t, cbar.registerWithAccount(barAcc))
+	require_NoError(t, cbar.parse([]byte("SUB out.x 1\r\n")))
+
+	cbar.mu.Lock()
+	shadow := cbar.subs["1"].shadow[0]
+	cbar.mu.Unlock()
+
+	barAcc.mu.Lock()
+	barAcc.imports.streams = nil
+	barAcc.mu.Unlock()
+	cbar.processSubsOnConfigReload(map[string]struct{}{barAcc.Name: {}})
+
+	require_True(t, shadow.isClosed())
+	require_False(t, cfoo.deliverMsg(false, shadow, fooAcc, []byte("out.x"), nil, nil, []byte("payload"), false, checkSubClose))
+}
+
 func TestNoPrefixWildcardMapping(t *testing.T) {
 	s, fooAcc, barAcc := simpleAccountServer(t)
 	defer s.Shutdown()
